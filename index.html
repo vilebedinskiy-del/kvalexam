@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Квалэкзамен — Недвижимость</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#172233;font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+main{max-width:660px;margin:auto;padding:16px}
+h1{font-size:25px;margin:0 0 4px}
+h2{font-size:21px;line-height:1.45;white-space:pre-wrap}
+small,p{line-height:1.5}
+small{color:#667085}
+button,select,input{font:inherit;border:1px solid #d5dce5;border-radius:12px;background:white;color:inherit;padding:13px;min-height:48px}
+button{cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;margin:12px 0}
+.row button{flex:1}
+.full,select,input{width:100%;margin:5px 0}
+.primary,button.active{background:#23496c;color:white}
+.option{display:block;width:100%;text-align:left;margin:8px 0;line-height:1.45;opacity:1!important;white-space:pre-wrap}
+.correct{background:#e2f5e8;color:#176235;border-color:#339254}
+.wrong{background:#fde8e8;color:#9c2530;border-color:#cc6871}
+.panel{padding:14px;border:1px solid #d5dce5;border-radius:14px;background:white;margin:14px 0}
+.nav{position:sticky;bottom:0;background:#f4f6fa;padding:10px 0 max(12px,env(safe-area-inset-bottom))}
+#result{min-height:48px}
+#note{white-space:pre-wrap;line-height:1.5}
+[hidden]{display:none!important}
+a{color:inherit}
+@media(prefers-color-scheme:dark){
+body,.nav{background:#131a23;color:#eef3f8}
+button,select,input,.panel{background:#202a36;border-color:#3b4655;color:#eef3f8}
+small{color:#a9b5c5}
+.correct{background:#163c29;color:#c4f4ce}
+.wrong{background:#48262b;color:#ffd3d6}
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Недвижимость</h1>
+<small>Подготовка к квалификационному экзамену</small>
+
+<div id="setup" class="panel">
+<b>База вопросов</b>
+<p id="message">Загрузите теоретические вопросы.</p>
+<button class="full primary" id="load">Загрузить с сайта</button>
+<small>Или импортируйте сохранённую базу HTML / JSON</small>
+<input type="file" id="file" accept=".html,.htm,.json">
+<button class="full" id="demo">Попробовать демо</button>
+<p><a href="https://kvalexam.ru/wiki/Направление_%22Недвижимость%22">Оригинальная база вопросов</a></p>
+</div>
+
+<section id="app" hidden>
+<small id="sourceStatus"></small>
+<div class="row">
+<button id="all">Все вопросы</button>
+<button id="review">★ Повторение</button>
+</div>
+
+<select id="group">
+<option value="all">Все разделы</option>
+<option value="3.1.1">3.1.1 — Законодательство</option>
+<option value="3.1.2">3.1.2 — Теория оценки</option>
+</select>
+
+<div class="row">
+<button id="menu">☰ Вопросы</button>
+<button id="statButton">Статистика</button>
+</div>
+
+<section id="stats" class="panel" hidden></section>
+<section id="listing" hidden>
+<input type="search" id="search" placeholder="Номер или текст вопроса">
+<div id="list"></div>
+</section>
+
+<section id="quiz">
+<small id="number"></small>
+<h2 id="question"></h2>
+<div id="answers"></div>
+<p id="result" aria-live="polite"></p>
+<button class="full" id="save">☆ Запомнить вопрос</button>
+<button class="full" id="retry" hidden>Ответить заново</button>
+<details id="explanation" hidden>
+<summary>Ответ и пояснение</summary>
+<p id="note"></p>
+</details>
+<div class="row nav">
+<button id="prev">← Назад</button>
+<button class="primary" id="next">Далее →</button>
+</div>
+</section>
+
+<p id="empty" hidden>Нет вопросов в выбранном разделе.</p>
+<button class="full" id="update">Загрузить / обновить базу</button>
+<small>Ответы источника могут относиться к прежним редакциям законодательства.</small>
+</section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const title='Направление_"Недвижимость"';
+const source='https://kvalexam.ru/wiki/'+encodeURIComponent(title);
+const groups={'3.1.1':'Законодательство','3.1.2':'Теория оценки'};
+const key='kvalexam-mobile-v5';
+let data=[],saved={},attempts={},id='',mode='all',group='all';
+let picked=null,listOpen=false,demoMode=false;
+
+try{
+const s=JSON.parse(localStorage.getItem(key)||'{}');
+data=s.data||[];
+saved=s.saved||{};
+attempts=s.attempts||{};
+id=s.id||'';
+group=s.group||'all';
+mode=s.mode||'all';
+demoMode=!!s.demoMode;
+}catch(e){}
+
+function persist(){
+try{
+localStorage.setItem(key,JSON.stringify({
+data,saved,attempts,id,group,mode,demoMode
+}));
+}catch(e){
+$('sourceStatus').textContent='Браузер не разрешил сохранить прогресс.';
+}
+}
+
+function section(q){
+return q.id.split('.').slice(0,3).join('.');
+}
+
+function pool(){
+return data.filter(q=>
+(group==='all'||section(q)===group)&&
+(mode==='all'||saved[q.id]));
+}
+
+function go(nextId){
+id=nextId;
+picked=null;
+listOpen=false;
+persist();
+render();
+window.scrollTo(0,0);
+}
+
+function button(text,fn){
+const b=document.createElement('button');
+b.textContent=text;
+b.onclick=fn;
+return b;
+}
+
+function render(){
+$('setup').hidden=!!data.length;
+$('app').hidden=!data.length;
+if(!data.length)return;
+$('sourceStatus').textContent=demoMode?
+'Демонстрационная база':
+'Загружено вопросов: '+data.length;
+$('all').classList.toggle('active',mode==='all');
+$('review').classList.toggle('active',mode==='review');
+$('review').textContent='★ Повторение ('+
+data.filter(q=>saved[q.id]).length+')';
+$('group').value=group;
+
+const p=pool();
+let pos=p.findIndex(q=>q.id===id);
+if(pos<0&&p.length){
+pos=0;
+id=p[0].id;
+picked=null;
+}
+const q=p[pos];
+
+$('empty').hidden=!!q;
+$('quiz').hidden=!q||listOpen;
+$('listing').hidden=!listOpen;
+$('menu').textContent=listOpen?'← К вопросу':'☰ Вопросы';
+
+if(listOpen)renderList();
+if(!$('stats').hidden)renderStats();
+if(!q){persist();return}
+
+$('number').textContent=q.id+' · '+
+(groups[section(q)]||'Демо')+' · '+(pos+1)+' / '+p.length;
+$('question').textContent=q.q;
+
+$('answers').replaceChildren();
+
+q.a.forEach((text,j)=>{
+const b=button(
+('АБВГДЕЖЗИЙ'[j]||j+1)+'. '+text,
+()=>{
+picked=j;
+if(q.correct===null||q.correct===undefined){
+saved[id]='Проверить ответ';
+attempts[id]='unknown';
+}else{
+attempts[id]=j===q.correct?'right':'wrong';
+if(j!==q.correct)saved[id]='Ошибка';
+}
+persist();
+render();
+}
+);
+b.className='option';
+if(picked!==null){
+b.disabled=true;
+if(j===q.correct)b.classList.add('correct');
+else if(j===picked&&Number.isInteger(q.correct))
+b.classList.add('wrong');
+}
+$('answers').append(b);
+});
+
+if(!q.a.length&&picked===null){
+const b=button('Показать ответ источника',()=>{
+picked=-1;
+saved[id]='Проверить ответ';
+persist();render();
+});
+b.className='full';
+$('answers').append(b);
+}
+
+$('result').textContent=picked===null?
+'Выберите свой вариант ответа':
+!Number.isInteger(q.correct)?
+'Правильный вариант требует сверки с источником.':
+picked===q.correct?'✓ Правильно!':
+'Ошибка. Вопрос добавлен на повторение.';
+
+$('save').textContent=saved[id]?
+'★ Убрать из повторения':'☆ Запомнить вопрос';
+$('save').classList.toggle('active',!!saved[id]);
+$('retry').hidden=picked===null;
+$('explanation').hidden=picked===null;
+$('explanation').open=picked!==null&&!Number.isInteger(q.correct);
+$('note').textContent=q.note||'Пояснение отсутствует.';
+$('prev').disabled=pos<=0;
+$('next').disabled=pos>=p.length-1;
+$('prev').onclick=()=>go(p[pos-1].id);
+$('next').onclick=()=>go(p[pos+1].id);
+persist();
+}
+
+function renderList(){
+const search=$('search').value.toLowerCase();
+$('list').replaceChildren();
+for(const q of pool()){
+if(!(q.id+' '+q.q).toLowerCase().includes(search))continue;
+const b=button(
+(saved[q.id]?'★ ':'')+q.id+' — '+q.q,
+()=>go(q.id)
+);
+b.className='option';
+$('list').append(b);
+}
+}
+
+function renderStats(){
+$('stats').replaceChildren();
+for(const g of ['all','3.1.1','3.1.2']){
+const p=data.filter(q=>g==='all'||section(q)===g);
+const d=document.createElement('p');
+d.textContent=(groups[g]||'Всего')+
+': '+p.length+
+' | Пройдено: '+p.filter(q=>attempts[q.id]).length+
+' | Верно: '+p.filter(q=>attempts[q.id]==='right').length+
+' | Ошибки: '+p.filter(q=>attempts[q.id]==='wrong').length+
+' | Повторение: '+p.filter(q=>saved[q.id]).length+
+' | Требуют сверки: '+p.filter(q=>!Number.isInteger(q.correct)).length;
+$('stats').append(d);
+}
+const b=button('Экспорт прогресса',()=>{
+const a=document.createElement('a');
+a.href=URL.createObjectURL(new Blob(
+[JSON.stringify({saved,attempts,id})],
+{type:'application/json'}));
+a.download='progress.json';
+a.click();
+});
+$('stats').append(b);
+}
+
+$('all').onclick=()=>{mode='all';go(id)};
+$('review').onclick=()=>{mode='review';go(id)};
+$('group').onchange=e=>{group=e.target.value;go(id)};
+$('save').onclick=()=>{
+if(saved[id])delete saved[id];
+else saved[id]='Отмечен вручную';
+persist();render();
+};
+$('retry').onclick=()=>{picked=null;render()};
+$('menu').onclick=()=>{listOpen=!listOpen;render()};
+$('search').oninput=renderList;
+$('statButton').onclick=()=>{
+$('stats').hidden=!$('stats').hidden;
+renderStats();
+};
+$('update').onclick=()=>{
+$('setup').hidden=false;
+window.scrollTo(0,0);
+};
+
+function activate(qs,demo=false){
+if(!qs.length)throw Error('Вопросы не найдены.');
+data=qs;
+demoMode=demo;
+mode='all';
+group='all';
+go(qs.some(q=>q.id===id)?id:qs[0].id);
+}
+
+function normalize(s){
+return s.toLowerCase().replace(/ё/g,'е')
+.replace(/[\s«»"'.,;:]+/g,'');
+}
+
+function parse(html){
+const doc=new DOMParser().parseFromString(html,'text/html');
+const root=doc.querySelector('.mw-parser-output')||
+doc.querySelector('#mw-content-text')||doc.body;
+let out=[],q=null,phase='question',stop=false;
+const seen=new Set();
+
+function finish(){
+if(!q)return;
+const first=q.note.trim().split('\n')[0]
+.replace(/^(правильный|верный)\s+ответ\s*:\s*/i,'');
+const matches=q.a.map((a,i)=>
+normalize(a)===normalize(first)?i:-1
+).filter(i=>i>=0);
+q.correct=matches.length===1?matches[0]:null;
+if(!seen.has(q.id)){
+out.push(q);seen.add(q.id);
+}
+q=null;
+}
+
+function line(t){
+t=t.trim();
+if(!t||stop)return;
+if(/^3\.2(?:\.|\s)/.test(t)){
+finish();stop=true;return;
+}
+const m=t.match(/^(3\.1\.[12]\.\d+)[.\s:)]*(.*)$/);
+if(m){
+finish();
+q={id:m[1],q:m[2],a:[],note:'',correct:null};
+phase='question';
+return;
+}
+if(!q)return;
+if(/^(ответ|правильный ответ|верный ответ)\s*[:–—-]?\s*$/i.test(t)){
+phase='note';return;
+}
+if(/^(правильный|верный)\s+ответ\s*:/i.test(t)){
+phase='note';
+}
+if(phase==='note')q.note+=t+'\n';
+else if(!/^варианты?\s+ответ/i.test(t))q.q+='\n'+t;
+}
+
+function walk(e){
+if(stop)return;
+if(e.nodeType===3){
+e.nodeValue.split('\n').forEach(line);
+return;
+}
+if(e.nodeType!==1||
+e.matches('script,style,#toc,.toc,.mw-editsection,.mw-collapsible-toggle'))return;
+
+const t=e.textContent.trim();
+const tag=e.tagName;
+if(/^H[1-6]$/.test(tag)){
+line(t);return;
+}
+if(q&&['UL','OL'].includes(tag)&&phase!=='note'){
+for(const li of e.children){
+if(li.tagName==='LI')q.a.push(li.textContent.trim());
+}
+phase='options';
+return;
+}
+if(q&&e.matches('.mw-collapsible,.collapsible')){
+phase='note';
+q.note+=t.replace(/^(показать|скрыть)?\s*ответ\s*[:–—-]?\s*/i,'')+'\n';
+return;
+}
+if(['P','DT','DD','LI'].includes(tag)){
+line(t);return;
+}
+for(const c of e.childNodes)walk(c);
+}
+walk(root);
+finish();
+return out.sort((a,b)=>a.id.localeCompare(b.id,'ru',{numeric:true}));
+}
+
+$('load').onclick=async()=>{
+$('message').textContent='Загрузка вопросов…';
+$('load').disabled=true;
+try{
+let qs=[];
+const api='?action=parse&format=json&origin=*&prop=text&page='+encodeURIComponent(title);
+for(const url of [
+'https://kvalexam.ru/api.php'+api,
+'https://kvalexam.ru/w/api.php'+api,
+source
+]){
+try{
+const r=await fetch(url);
+if(!r.ok)continue;
+const html=url.includes('action=parse')?
+(await r.json()).parse.text['*']:await r.text();
+qs=parse(html);
+if(qs.length)break;
+}catch(e){}
+}
+activate(qs);
+}catch(e){
+$('message').textContent=
+'Автоматическая загрузка недоступна. Импортируйте сохранённую базу HTML или JSON.';
+}finally{
+$('load').disabled=false;
+}
+};
+
+$('file').onchange=async()=>{
+try{
+const file=$('file').files[0];
+const text=await file.text();
+if(file.name.endsWith('.json')){
+const obj=JSON.parse(text);
+if(obj.saved&&obj.attempts&&!Array.isArray(obj)){
+saved=obj.saved;
+attempts=obj.attempts;
+go(obj.id||id);
+return;
+}
+const qs=Array.isArray(obj)?obj:obj.questions;
+if(!Array.isArray(qs)||!qs.every(q=>
+q.id&&typeof q.q==='string'&&Array.isArray(q.a)))
+throw Error('Неверный формат базы');
+activate(qs);
+}else activate(parse(text));
+}catch(e){
+$('message').textContent=e.message;
+}
+};
+
+$('demo').onclick=()=>activate([
+{
+id:'3.1.2.demo',
+q:'Какой подход к оценке основан на определении будущих доходов от использования объекта?',
+a:['Затратный','Сравнительный','Доходный'],
+correct:2,
+note:'Доходный подход основан на определении стоимости через ожидаемые будущие доходы.'
+}
+],true);
+
+render();
+</script>
+</body>
+</html>
